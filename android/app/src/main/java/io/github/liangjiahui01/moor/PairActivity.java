@@ -146,8 +146,7 @@ public class PairActivity extends Activity {
         }
         LinearLayout box = Ui.column(this);
         box.addView(Ui.text(this, getString(R.string.setup_confirm_title), 20, t.text, Ui.SEMIBOLD));
-        String text = getString(R.string.setup_confirm_body, names.toString())
-            + (setup.hasVoice() ? "\n" + getString(R.string.setup_confirm_voice) : "");
+        String text = getString(R.string.setup_confirm_body, names.toString());
         TextView body = Ui.text(this, text, 14, t.sub, Ui.REGULAR);
         body.setLineSpacing(Ui.dp(this, 4), 1f);
         body.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 18));

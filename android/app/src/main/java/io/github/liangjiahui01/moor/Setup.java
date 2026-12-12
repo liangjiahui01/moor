@@ -27,10 +27,9 @@ final class Setup {
     static final String PREFIX = "moor://setup?";
     static final int MINUTES = 10;
 
-    /** App-wide settings carried over; voice keys only when asked for. */
+    /** App-wide settings carried over. */
     private static final String[] BOOLS = {"notify_attention", "notify_done", "notify_bell", "ime_compat", "top_bar"};
-    private static final String[] STRINGS = {"theme", QuickCommands.PREF};
-    static final String[] VOICE = {"voice_api_key", "voice_app_id", "voice_access_token", "voice_model"};
+    private static final String[] STRINGS = {"theme", "theme_dark", "theme_light", QuickCommands.PREF};
 
     static final class Invites {
         final List<String> links = new ArrayList<>();
@@ -85,11 +84,7 @@ final class Setup {
         return out;
     }
 
-    static boolean hasVoice(Context c) {
-        return VoiceInput.Config.load(c).usable();
-    }
-
-    static String bundle(Context c, Invites inv, boolean withVoice) {
+    static String bundle(Context c, Invites inv) {
         try {
             JSONObject o = new JSONObject().put("v", 1).put("cur", inv.current);
             JSONArray m = new JSONArray();
@@ -99,12 +94,6 @@ final class Setup {
             JSONObject p = new JSONObject();
             for (String k : BOOLS) if (g.contains(k)) p.put(k, g.getBoolean(k, false));
             for (String k : STRINGS) if (g.contains(k)) p.put(k, g.getString(k, ""));
-            if (withVoice) {
-                for (String k : VOICE) {
-                    String v = g.getString(k, "");
-                    if (!v.isEmpty()) p.put(k, v);
-                }
-            }
             o.put("p", p);
             byte[] raw = o.toString().getBytes(StandardCharsets.UTF_8);
             Deflater d = new Deflater(Deflater.BEST_COMPRESSION, true);
@@ -124,10 +113,6 @@ final class Setup {
         final List<Pairing> machines = new ArrayList<>();
         int current;
         JSONObject prefs;
-
-        boolean hasVoice() {
-            return prefs != null && (prefs.has("voice_api_key") || prefs.has("voice_access_token"));
-        }
     }
 
     /** null when the text holds no setup link. */
@@ -171,7 +156,6 @@ final class Setup {
         SharedPreferences.Editor e = Prefs.raw(c).edit();
         for (String k : BOOLS) if (p.has(k)) e.putBoolean(k, p.optBoolean(k));
         for (String k : STRINGS) if (p.has(k)) e.putString(k, p.optString(k));
-        for (String k : VOICE) if (p.has(k)) e.putString(k, p.optString(k));
         e.apply();
     }
 }

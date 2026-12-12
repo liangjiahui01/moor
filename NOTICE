@@ -25,9 +25,10 @@ It includes or bundles the following third-party work:
 - Symbols Nerd Font (https://github.com/ryanoasis/nerd-fonts), MIT License; its icons come from
   the projects listed at https://github.com/ryanoasis/nerd-fonts#glyph-sets. Bundled with its license file.
 - Catppuccin color palettes (https://github.com/catppuccin/catppuccin), MIT License.
+- Terminal themes from iTerm2-Color-Schemes (https://github.com/mbadolato/iTerm2-Color-Schemes), MIT License,
+  as bundled by libghostty-spm (https://github.com/Lakr233/libghostty-spm), MIT License. Bundled in
+  android/app/src/main/assets/themes/ with the license file.
 - Markwon (https://github.com/noties/Markwon), Apache License 2.0.
 
-The chat screen is a client of Paseo (https://github.com/getpaseo/paseo, Apache License 2.0):
-it speaks Paseo's WebSocket protocol to the daemon on the host. No Paseo code is bundled.
 The herdr button opens herdr web ui (https://github.com/devswha/herdr-web-ui, MIT License), a herdr plugin
 installed on the host, in a web view. No herdr web ui code is bundled.

@@ -187,6 +187,22 @@ public class SettingsActivity extends Activity {
         n.addView(divider());
         n.addView(toggleRow(R.string.n_bell, R.string.n_bell_sub, p.notifyBell, "notify_bell"));
         n.addView(divider());
+        n.addView(toggleRow(R.string.n_beacon, R.string.n_beacon_sub, p.beacon && Beacon.allowed(this), on -> {
+            Prefs.put(this, "beacon", on);
+            if (on && !Beacon.allowed(this)) {
+                // Comes back on by itself once allowed: the setting is already on
+                Toast.makeText(this, R.string.beacon_need_permission, Toast.LENGTH_LONG).show();
+                picking = true; // rebuild on return, so the switch shows whether it was allowed
+                try {
+                    startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        android.net.Uri.parse("package:" + getPackageName())));
+                } catch (Exception e) {
+                    startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION));
+                }
+            }
+            if (service != null) service.updateBeacon();
+        }));
+        n.addView(divider());
         View hooksRow = valueRow(R.string.n_hooks, getString(R.string.checking), true, this::toggleHooks);
         hooksValue = (TextView) ((LinearLayout) hooksRow).getChildAt(1);
         n.addView(hooksRow);
@@ -198,33 +214,14 @@ public class SettingsActivity extends Activity {
         LinearLayout term = card();
         term.addView(themeRow(p.theme));
         term.addView(divider());
+        term.addView(valueRow(R.string.t_theme_dark_pick, Theme.chosen(this, true), true, () -> pickTheme(true)));
+        term.addView(divider());
+        term.addView(valueRow(R.string.t_theme_light_pick, Theme.chosen(this, false), true, () -> pickTheme(false)));
+        term.addView(divider());
         term.addView(toggleRow(R.string.t_screen_on, R.string.t_screen_on_sub, p.keepScreenOn, "keep_screen_on"));
         term.addView(divider());
         term.addView(toggleRow(R.string.t_ime, R.string.t_ime_sub, p.imeCompat, "ime_compat"));
         page.addView(term);
-
-        // ---- voice input ----
-        section(R.string.sec_voice);
-        VoiceInput.Config vc = VoiceInput.Config.load(this);
-        LinearLayout voice = card();
-        // A masked password field: keyboards switch to plain Latin input and keep no history
-        int secret = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
-        voice.addView(valueRow(R.string.v_api_key, vc.apiKey.isEmpty() ? getString(R.string.not_set) : mask(vc.apiKey), true,
-            () -> editField(R.string.v_api_key, "voice_api_key", vc.apiKey, secret)));
-        voice.addView(divider());
-        voice.addView(valueRow(R.string.v_app_id, vc.appId.isEmpty() ? getString(R.string.not_set) : vc.appId, true,
-            () -> editField(R.string.v_app_id, "voice_app_id", vc.appId, secret)));
-        voice.addView(divider());
-        voice.addView(valueRow(R.string.v_access_token, vc.accessToken.isEmpty() ? getString(R.string.not_set) : mask(vc.accessToken), true,
-            () -> editField(R.string.v_access_token, "voice_access_token", vc.accessToken, secret)));
-        voice.addView(divider());
-        boolean v1 = vc.model.equals(VoiceInput.MODEL_1);
-        voice.addView(valueRow(R.string.v_model, getString(v1 ? R.string.v_model_1 : R.string.v_model_2), true, () -> {
-            Prefs.put(this, "voice_model", v1 ? VoiceInput.MODEL_2 : VoiceInput.MODEL_1);
-            rebuild();
-        }));
-        page.addView(voice);
-        page.addView(hint(getString(R.string.v_hint)));
 
         // ---- keys ----
         section(R.string.sec_keys);
@@ -319,7 +316,7 @@ public class SettingsActivity extends Activity {
                 Prefs.put(this, key, s);
             }
             d.dismiss();
-            if (!key.equals("startup") && !key.equals("name") && !key.startsWith("voice_")) reconnect();
+            if (!key.equals("startup") && !key.equals("name")) reconnect();
             rebuild();
         });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(52));
@@ -409,10 +406,6 @@ public class SettingsActivity extends Activity {
         d.show();
     }
 
-    private static String mask(String s) {
-        return s.length() <= 8 ? "••••" : s.substring(0, 4) + "…" + s.substring(s.length() - 4);
-    }
-
     private void copy(String text, int toast) {
         getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("moor", text));
         Toast.makeText(this, toast, Toast.LENGTH_SHORT).show();
@@ -500,6 +493,24 @@ public class SettingsActivity extends Activity {
             paint.run();
         });
         return r;
+    }
+
+    private boolean picking;
+
+    private void pickTheme(boolean dark) {
+        picking = true;
+        startActivity(new Intent(this, ThemePicker.class).putExtra(ThemePicker.EXTRA_DARK, dark));
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // Back from the theme picker: the page shows the choice, in the new colors if they changed
+        if (picking) {
+            picking = false;
+            rebuild();
+            if (service != null) service.updateBeacon();
+        }
     }
 
     private View themeRow(String current) {
@@ -599,19 +610,6 @@ public class SettingsActivity extends Activity {
         box.addView(qr, qlp);
 
         String until = new java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(new java.util.Date(inv.expiresAt));
-        final boolean[] voice = {Setup.hasVoice(this)};
-        LinearLayout voiceCard = null;
-        if (Setup.hasVoice(this)) {
-            voiceCard = card();
-            voiceCard.addView(toggleRow(R.string.setup_voice, R.string.setup_voice_sub, voice[0], v -> {
-                voice[0] = v;
-                qr.setImageBitmap(qrBitmap(Setup.bundle(this, inv, voice[0]), side - dp(20)));
-            }));
-            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2);
-            clp.topMargin = dp(14);
-            box.addView(voiceCard, clp);
-        }
-        final View voiceRow = voiceCard;
         java.util.function.Consumer<Boolean> show = install -> {
             styleTab(tabInstall, install);
             styleTab(tabSetup, !install);
@@ -620,9 +618,8 @@ public class SettingsActivity extends Activity {
                 qr.setImageBitmap(qrBitmap(APK_URL, side - dp(20)));
             } else {
                 body.setText(getString(R.string.setup_qr_body, until));
-                qr.setImageBitmap(qrBitmap(Setup.bundle(this, inv, voice[0]), side - dp(20)));
+                qr.setImageBitmap(qrBitmap(Setup.bundle(this, inv), side - dp(20)));
             }
-            if (voiceRow != null) voiceRow.setVisibility(install ? View.GONE : View.VISIBLE);
         };
         tabInstall.setOnClickListener(v -> show.accept(true));
         tabSetup.setOnClickListener(v -> show.accept(false));

@@ -29,7 +29,7 @@ final class Prefs {
     final boolean keepScreenOn;
     /** "system", "dark" or "light". */
     final String theme;
-    final boolean notifyAttention, notifyDone, notifyBell;
+    final boolean notifyAttention, notifyDone, notifyBell, beacon;
     /** Direct connections (WebRTC): relay address, room and shared key from the pairing link; empty = off. */
     final String rtcSignal, rtcRoom, rtcKey;
     private final boolean saved;
@@ -57,6 +57,7 @@ final class Prefs {
         notifyAttention = g.getBoolean("notify_attention", true);
         notifyDone = g.getBoolean("notify_done", true);
         notifyBell = g.getBoolean("notify_bell", false);
+        beacon = g.getBoolean("beacon", false);
     }
 
     /** App-wide preferences. */
@@ -87,8 +88,9 @@ final class Prefs {
         return saved && !host.isEmpty() && !user.isEmpty();
     }
 
+    /** Something wants events in the background: a notification kind, or the beacon. */
     boolean anyNotifications() {
-        return notifyAttention || notifyDone || notifyBell;
+        return notifyAttention || notifyDone || notifyBell || beacon;
     }
 
     /** Name shown in the switcher: the given name, else the host. */

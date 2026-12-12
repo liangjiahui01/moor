@@ -31,17 +31,21 @@ final class Rtc {
     }
 
     /**
-     * Which paths a direct connection may take: "auto" (first that works), "lan", "wan", or "jump" (through
-     * the machine's jump host, set up there with `moor-rtc via --name jump`).
+     * Connections go through the machine's jump host first (set up there with `moor-rtc via --name jump`):
+     * a fixed hop next to the machine, reached directly or through the relay, is steadier than finding a
+     * path to the machine itself. When it can't be reached, connections go to the machine directly for a
+     * while (the first path that works, else its address), then try the jump host again.
      */
-    static String route(Context c) {
-        String r = Prefs.raw(c).getString("route", "auto");
-        return "lan".equals(r) || "wan".equals(r) || JUMP.equals(r) ? r : "auto";
-    }
-
     static final String JUMP = "jump";
-    /** Connects through the jump host that failed in a row; at two the route goes back to auto. */
+    /** Connects through the jump host that failed in a row; at two it rests. */
     private static volatile int jumpFails;
+    /** How long the jump host rests after two failures: short once it has worked for this machine, else long. */
+    private static final long JUMP_REST_MS = 10 * 60_000L, JUMP_NEVER_REST_MS = 12 * 3600_000L;
+
+    /** Whether to go through the jump host now, for the machine in this room. */
+    static boolean useJump(Context c, String room) {
+        return System.currentTimeMillis() >= Prefs.raw(c).getLong("jump_rest_" + room, 0);
+    }
 
     /**
      * "lan" or "wan" from a "route direct <type> <addr>:<port> <-> <type> <addr>:<port>" line: private when
@@ -98,11 +102,7 @@ final class Rtc {
     static final class Proxy implements com.jcraft.jsch.Proxy {
         private final File bin;
         private final String signal, room, key;
-        /** The route moor-rtc takes: the setting, or what the app switched to since. */
-        volatile String routePref;
         private final Context app;
-        /** Told (tried, kept) when a route the app switched to found no path and the old one was kept (log thread). */
-        volatile java.util.function.BiConsumer<String, String> onRouteKept;
         private Process proc;
         /** "direct", "relay" (fell back to host:port) or "" while connecting. */
         volatile String route = "";
@@ -132,8 +132,7 @@ final class Rtc {
             this.signal = signal;
             this.room = room;
             this.key = key;
-            this.routePref = route(c);
-            this.jump = JUMP.equals(routePref);
+            this.jump = useJump(c, room);
             this.app = c.getApplicationContext();
             this.ctl = new File(c.getCacheDir(), "rtc-" + Long.toHexString(System.nanoTime()) + ".ctl");
         }
@@ -155,22 +154,6 @@ final class Rtc {
             return true;
         }
 
-        /** Moves the session to another route without reconnecting; false when only a reconnect can. */
-        boolean switchRoute(String r) {
-            // The jump host holds its own sessions: going through it or leaving it is a new connection
-            if (!resumable || resuming || jump || JUMP.equals(r)) return false;
-            Diag.i(TAG, "switch route to " + r);
-            try (java.io.FileOutputStream o = new java.io.FileOutputStream(ctl)) {
-                o.write(("route=" + r).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            } catch (Exception e) {
-                return false;
-            }
-            ctl.setLastModified(System.currentTimeMillis());
-            lastRepath = android.os.SystemClock.elapsedRealtime();
-            routePref = r;
-            return true;
-        }
-
         private void resumingChanged(boolean r) {
             resuming = r;
             java.util.function.Consumer<Boolean> cb = onResuming;
@@ -181,15 +164,15 @@ final class Rtc {
         public void connect(com.jcraft.jsch.SocketFactory sf, String host, int port, int timeout) throws Exception {
             final String fallback = (host.contains(":") ? "[" + host + "]" : host) + ":" + port;
             java.util.List<String> cmd = new java.util.ArrayList<>(java.util.Arrays.asList(bin.getAbsolutePath(), "dial",
-                "--signal", signal, "--room", room, "--route", jump ? "auto" : routePref,
+                "--signal", signal, "--room", room, "--route", "auto",
                 // A try with no answering path ends after 3 s (a fresh one usually connects at once); on a
                 // network that is just slow, each failure in a row gives the next try longer
                 "--ice-timeout", ICE_WAITS[Math.min(slowTries, ICE_WAITS.length - 1)],
                 "--ctl", ctl.getAbsolutePath()));
-            // The fallback is a plain connection to the machine's address: not when a route is chosen, and
+            // The fallback is a plain connection to the machine's address: not through the jump host, and
             // not again soon after it failed (a dead one cost every failed try 10 more seconds)
             Long dead = deadFallbacks.get(fallback);
-            boolean useFallback = "auto".equals(routePref) && (dead == null || android.os.SystemClock.elapsedRealtime() > dead);
+            boolean useFallback = !jump && (dead == null || android.os.SystemClock.elapsedRealtime() > dead);
             if (jump) {
                 cmd.add("--via");
                 cmd.add(JUMP);
@@ -215,7 +198,7 @@ final class Rtc {
                         Diag.i(TAG, line);
                         if (line.contains("resumable session")) {
                             resumable = true;
-                            jumpFails = 0;
+                            if (jump) jumpWorked();
                             continue;
                         } else if (line.contains("upstream ")) {
                             upMs = rttOf(line.replace("upstream", "rtt"), upMs);
@@ -227,14 +210,6 @@ final class Rtc {
                         } else if (line.contains("path lost")) {
                             pathDown = true;
                             resumingChanged(true);
-                            continue;
-                        } else if (line.contains("route kept ")) {
-                            // The route asked for found nothing: the setting goes back too
-                            String[] w = line.substring(line.indexOf("route kept ") + 11).split(" ");
-                            routePref = w[0];
-                            Prefs.put(app, "route", w[0]);
-                            java.util.function.BiConsumer<String, String> cb = onRouteKept;
-                            if (cb != null) cb.accept(w.length > 1 ? w[1].replace("(", "") : "", w[0]);
                             continue;
                         } else if (line.contains("resumed in")) {
                             pathDown = false;
@@ -261,12 +236,23 @@ final class Rtc {
             t.start();
         }
 
-        /** Two failed connects in a row through the jump host (it's down, or this network can't reach it): back to auto. */
+        private void jumpWorked() {
+            jumpFails = 0;
+            if (!Prefs.raw(app).getBoolean("jump_ok_" + room, false)) Prefs.raw(app).edit().putBoolean("jump_ok_" + room, true).apply();
+        }
+
+        /**
+         * Two failed connects in a row through the jump host (it's down, or this network can't reach it): go to the
+         * machine directly for a while. A machine whose jump host never answered (it has none) rests it much longer.
+         */
         private void jumpFailed() {
             if (++jumpFails < 2) return;
             jumpFails = 0;
-            Diag.i(TAG, "jump host unreachable, route back to auto");
-            Prefs.put(app, "route", "auto");
+            boolean known = Prefs.raw(app).getBoolean("jump_ok_" + room, false);
+            Diag.i(TAG, "jump host unreachable, direct for a while (known " + known + ")");
+            Prefs.raw(app).edit().putLong("jump_rest_" + room,
+                System.currentTimeMillis() + (known ? JUMP_REST_MS : JUMP_NEVER_REST_MS)).apply();
+            if (!known) return;
             new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
                 android.widget.Toast.makeText(app, R.string.route_jump_off, android.widget.Toast.LENGTH_LONG).show());
         }

@@ -62,7 +62,7 @@ public class TermActivity extends Activity implements TerminalViewClient, Termin
     private LinearLayout keyArea, morePanel;
     private QuickCommands quick;
     private TextView fontLabel;
-    private boolean themeDark;
+    private String themeName;
     private final Handler main = new Handler(Looper.getMainLooper());
 
     private final ServiceConnection conn = new ServiceConnection() {
@@ -96,7 +96,7 @@ public class TermActivity extends Activity implements TerminalViewClient, Termin
             return;
         }
         t = Theme.get(this);
-        themeDark = t.dark;
+        themeName = t.name;
         t.applyTerminalColors();
         getWindow().setStatusBarColor(t.bg);
         getWindow().setNavigationBarColor(t.keyBar);
@@ -142,16 +142,15 @@ public class TermActivity extends Activity implements TerminalViewClient, Termin
         termBox.addView(status, slp);
         root.addView(termBox, new LinearLayout.LayoutParams(-1, 0, 1f));
 
-        Prefs.raw(this).edit().remove("fullscreen").apply(); // the fullscreen mode is gone
+        // Gone: the fullscreen and minimal modes, voice input (with its keys) and the route choice
+        Prefs.raw(this).edit().remove("fullscreen").remove("minimal").remove("bubble_x").remove("bubble_y").remove("voice_api_key").remove("voice_app_id")
+            .remove("voice_access_token").remove("voice_model").remove("route").apply();
         getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(t.bg));
         keyArea = Ui.column(this);
         keyArea.setClipChildren(false);
         keyArea.setBackgroundColor(t.keyBar);
         buildKeys();
         root.addView(keyArea, new LinearLayout.LayoutParams(-1, -2));
-        buildBubble();
-        minimal = Prefs.raw(this).getBoolean("minimal", false);
-        applyMinimal();
 
         FrameLayout top = new FrameLayout(this);
         top.addView(root, new FrameLayout.LayoutParams(-1, -1));
@@ -230,7 +229,7 @@ public class TermActivity extends Activity implements TerminalViewClient, Termin
         Updates.checkDaily(this);
         // The setting may have changed in Settings
         if (service != null) view.setKeepScreenOn(service.currentSession() != null && Prefs.load(this).keepScreenOn);
-        if (Theme.get(this).dark != themeDark) {
+        if (!Theme.get(this).name.equals(themeName)) {
             recreate();
             return;
         }
@@ -250,7 +249,6 @@ public class TermActivity extends Activity implements TerminalViewClient, Termin
     @Override
     protected void onPause() {
         main.removeCallbacks(routeTick);
-        cancelVoice();
         if (service != null) service.detachScreen(this);
         super.onPause();
     }
@@ -373,7 +371,8 @@ public class TermActivity extends Activity implements TerminalViewClient, Termin
         routeChip.setText(text);
         routeChip.setTextColor(color);
         routeChip.setBackground(Ui.round((color & 0x00ffffff) | (t.dark ? 0x26000000 : 0x1f000000), dp(11)));
-        routeChip.setVisibility(View.VISIBLE);
+        // Long text gets the box's whole width: the tag steps aside until the box is short again
+        routeChip.setVisibility(inputLong ? View.GONE : View.VISIBLE);
         fitInputToChip();
     }
 
@@ -391,7 +390,7 @@ public class TermActivity extends Activity implements TerminalViewClient, Termin
     private String routeDetail() {
         Rtc.Proxy p = service == null ? null : service.directProxy();
         if (p == null) return getString(R.string.chip_ssh_detail);
-        if ("relay".equals(p.route)) return getString(R.string.chip_relay_detail) + "\n" + getString(R.string.chip_relay_retry);
+        if ("relay".equals(p.route)) return getString(R.string.chip_relay_detail);
         if (p.path.isEmpty()) return getString(R.string.route_now_none);
         if (p.jump) {
             String path = p.rttMs > 0 && p.upMs > 0 ? getString(R.string.chip_jump_detail, p.rttMs, p.upMs) : getString(R.string.chip_jump);
@@ -420,8 +419,8 @@ public class TermActivity extends Activity implements TerminalViewClient, Termin
     };
 
     // ---- bottom: a row of keys that scrolls sideways, and an input box (as in Orca) ----
-    // Keys: keyboard straight into the terminal, the sheet (symbols, Ctrl combos, font), then named keys, most used
-    // first. Input box: type or dictate a whole line with the normal keyboard, then send it with Enter.
+    // Keys: the sheet (symbols, Ctrl combos, font), then named keys, most used first. Input box: type a line with
+    // the normal keyboard, then send it with Enter.
 
     /** Label on the key → key pressed. */
     private static final String[][] STRIP = {
@@ -440,6 +439,8 @@ public class TermActivity extends Activity implements TerminalViewClient, Termin
     private static final Set<String> REPEAT = new HashSet<>(Arrays.asList("←", "↓", "↑", "→", "PGUP", "PGDN"));
 
     private EditText input;
+    /** The text needs more than the one line left beside the route tag. */
+    private boolean inputLong;
     private boolean showTopBar;
     private long inputBlurAt;
     private View sendBtn;
@@ -464,7 +465,7 @@ public class TermActivity extends Activity implements TerminalViewClient, Termin
         for (String[] k : STRIP) strip.addView(pillKey(k[0], k[1]), pillLp(-2));
         scroller.addView(strip, new FrameLayout.LayoutParams(-2, -2));
         keyArea.addView(scroller, new LinearLayout.LayoutParams(-1, -2));
-        // The key row folds away (the default): typing and dictation need only the input bar
+        // The key row folds away (the default): typing needs only the input bar
         keyStrip = scroller;
         keyStrip.setVisibility(Prefs.raw(this).getBoolean("key_strip", false) ? View.VISIBLE : View.GONE);
 
@@ -516,7 +517,7 @@ public class TermActivity extends Activity implements TerminalViewClient, Termin
         return cell;
     }
 
-    /** The input bar: key-row toggle, image, the input box (hold it to talk) and send. */
+    /** The input bar: key-row toggle, image, the input box and send. */
     private View keyStrip, stripToggle;
 
     /** Shows or folds away the row of keys above the input bar; remembered. */
@@ -536,11 +537,9 @@ public class TermActivity extends Activity implements TerminalViewClient, Termin
 
     private View buildInputBar(String typed) {
         LinearLayout bar = Ui.row(this);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
+        // The box grows upward with long text; the buttons stay at the bottom, by the last line
+        bar.setGravity(Gravity.BOTTOM);
         bar.setPadding(dp(8), dp(6), dp(8), dp(8));
-        // Send swells with your voice while dictating: let it grow past its slot instead of being cut off
-        bar.setClipChildren(false);
-        bar.setClipToPadding(false);
         stripToggle = roundButton(R.drawable.ic_chevron_down, R.string.a11y_key_strip, false, v -> toggleKeyStrip());
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(dp(36), dp(44));
         tlp.rightMargin = dp(6);
@@ -550,7 +549,15 @@ public class TermActivity extends Activity implements TerminalViewClient, Termin
         LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(44), dp(44));
         ilp.rightMargin = dp(8);
         bar.addView(image, ilp);
-        input = new EditText(this);
+        input = new EditText(this) {
+            // Keep the keyboard's action key as Send even though the box wraps
+            @Override
+            public android.view.inputmethod.InputConnection onCreateInputConnection(android.view.inputmethod.EditorInfo a) {
+                android.view.inputmethod.InputConnection ic = super.onCreateInputConnection(a);
+                a.imeOptions &= ~android.view.inputmethod.EditorInfo.IME_FLAG_NO_ENTER_ACTION;
+                return ic;
+            }
+        };
         input.setText(typed);
         input.setSelection(typed.length());
         input.setHint(R.string.input_hint);
@@ -560,21 +567,33 @@ public class TermActivity extends Activity implements TerminalViewClient, Termin
         input.setTypeface(Ui.mono(this));
         input.setPadding(dp(16), dp(10), dp(16), dp(10));
         input.setBackground(t.dark ? Ui.round(t.key, dp(22)) : Ui.outline(t.key, t.line, dp(1), dp(22)));
-        input.setOnTouchListener(this::onInputTouch);
+        // Wraps and grows up to six lines as text grows, then scrolls inside, so a long line can be read and
+        // fixed before it goes. The keyboard's action key is Send; its own newline key (if it has one) adds a
+        // line, and the text goes out as one paste.
+        input.setSingleLine(false);
+        input.setHorizontallyScrolling(false);
+        input.setMaxLines(6);
+        input.setRawInputType(InputType.TYPE_CLASS_TEXT);
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND
+            | android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN);
+        input.setLineSpacing(dp(2), 1f);
+        input.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        input.setMinHeight(dp(44));
         input.addTextChangedListener(new android.text.TextWatcher() {
             @Override public void beforeTextChanged(CharSequence c, int a, int b, int d) {}
             @Override public void onTextChanged(CharSequence c, int a, int b, int d) {}
-            @Override public void afterTextChanged(android.text.Editable e) { styleBubble(); }
+
+            @Override
+            public void afterTextChanged(android.text.Editable e) {
+                // Measured against the width beside the tag, so hiding it can't flip the answer back
+                int room = input.getWidth() - dp(16) - (routeChip == null ? 0 : routeChip.getWidth() + dp(17));
+                boolean long_ = e.toString().indexOf('\n') >= 0 || (room > 0 && input.getPaint().measureText(e.toString()) > room);
+                if (long_ != inputLong) {
+                    inputLong = long_;
+                    refreshRoute();
+                }
+            }
         });
-        // A single line that scrolls sideways as text grows (dictation included), so the bar never
-        // changes height; Send on the keyboard's Enter key
-        input.setInputType(InputType.TYPE_CLASS_TEXT);
-        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND
-            | android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN);
-        input.setHorizontallyScrolling(true);
-        input.setMaxLines(1);
-        input.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        input.setMinHeight(dp(44));
         input.setOnFocusChangeListener((v, has) -> {
             if (!has) inputBlurAt = android.os.SystemClock.uptimeMillis();
         });
@@ -589,14 +608,16 @@ public class TermActivity extends Activity implements TerminalViewClient, Termin
         // How this connection runs (private network / internet direct, relay, plain SSH), at the box's
         // right end so it shows with or without the top bar; tap for details
         FrameLayout box = new FrameLayout(this);
-        box.addView(input, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_VERTICAL));
+        box.addView(input, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         routeChip = Ui.oneLine(Ui.text(this, "", 11f, t.sub, Ui.MEDIUM), TextUtils.TruncateAt.END);
         routeChip.setGravity(Gravity.CENTER);
         routeChip.setPadding(dp(8), 0, dp(8), 0);
         routeChip.setVisibility(View.GONE);
         routeChip.setOnClickListener(v -> showRoute());
-        FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(-2, dp(22), Gravity.END | Gravity.CENTER_VERTICAL);
+        // At the bottom right, level with the buttons when the box has grown
+        FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(-2, dp(22), Gravity.END | Gravity.BOTTOM);
         rlp.rightMargin = dp(11);
+        rlp.bottomMargin = dp(11);
         box.addView(routeChip, rlp);
         bar.addView(box, new LinearLayout.LayoutParams(0, -2, 1f));
         bar.post(this::refreshRoute);
@@ -627,13 +648,6 @@ public class TermActivity extends Activity implements TerminalViewClient, Termin
 
     /** Sends the box's text and Enter; with an empty box, just Enter. */
     private void sendInput() {
-        if (voice != null) {
-            // Still dictating (locked): let the last words land, then send
-            sendWhenDone = true;
-            setInputHint(R.string.voice_finishing);
-            voice.stop();
-            return;
-        }
         String text = input.getText().toString();
         input.setText("");
         if (text.trim().isEmpty()) {
@@ -705,8 +719,6 @@ public class TermActivity extends Activity implements TerminalViewClient, Termin
         actions.addView(actionTile(R.drawable.ic_changes, R.string.k_changes, this::showChanges), tileLp());
         actions.addView(actionTile(R.drawable.ic_topbar, showTopBar ? R.string.k_hide_bar : R.string.k_show_bar,
             this::toggleTopBar), tileLp());
-        actions.addView(actionTile(R.drawable.ic_minimal, R.string.k_minimal, this::toggleMinimal), tileLp());
-        actions.addView(actionTile(R.drawable.ic_link, R.string.k_route, this::showRoute), tileLp());
         actions.addView(actionTile(R.drawable.ic_redraw, R.string.k_redraw, () -> service.redraw()), tileLp());
         actions.addView(actionTile(R.drawable.ic_refresh, R.string.k_reconnect, () -> service.reconnectWithNewSettings()), tileLp());
         actions.addView(actionTile(R.drawable.ic_settings, R.string.k_settings, this::openSettings), tileLp());
@@ -849,7 +861,6 @@ public class TermActivity extends Activity implements TerminalViewClient, Termin
     private void setMore(boolean open) {
         if (morePanel == null) return;
         morePanel.setVisibility(open ? View.VISIBLE : View.GONE);
-        // The list may have changed in the bubble's menu
         if (open && quick != null) quick.render();
         if (open && fontLabel != null) fontLabel.setText(String.valueOf(Math.round(fontSize / getResources().getDisplayMetrics().scaledDensity)));
         refreshToggles();
@@ -920,7 +931,7 @@ public class TermActivity extends Activity implements TerminalViewClient, Termin
     public void onConfigurationChanged(android.content.res.Configuration c) {
         super.onConfigurationChanged(c);
         if (keyArea != null) buildKeys();
-        if (Theme.get(this).dark != themeDark) recreate();
+        if (!Theme.get(this).name.equals(themeName)) recreate();
     }
 
     private void sendText(String text, boolean enter) {
@@ -938,238 +949,21 @@ public class TermActivity extends Activity implements TerminalViewClient, Termin
         if (fontLabel != null) fontLabel.setText(String.valueOf(Math.round(fontSize / getResources().getDisplayMetrics().scaledDensity)));
     }
 
-    // ---- voice input: speech to text without the keyboard ----
-
-    private static final int REQ_PICK = 3, REQ_CAMERA = 4, REQ_MIC_HOLD = 5, REQ_WEB_FILES = 6, REQ_WEB_MIC = 7;
+    private static final int REQ_PICK = 3, REQ_CAMERA = 4, REQ_WEB_FILES = 6, REQ_WEB_MIC = 7;
     private android.webkit.ValueCallback<Uri[]> webFiles;
     private Runnable webMicGranted;
-    private VoiceInput voice;
-    /** The box's text when dictation started; the transcript goes after it. */
-    private String voiceBase = "";
 
-    // ---- hold to talk: press and hold the empty input box, release to send, slide up to cancel,
-    // slide right to lock (keeps listening hands-free; tap send to finish, tap the box to stop and edit) ----
-
-    private boolean holding, holdCancel, holdLock, locked, sendWhenDone;
-    private float holdX, holdY;
-    private final Runnable holdStart = this::startHold;
-
-    private boolean onInputTouch(View v, MotionEvent e) {
-        switch (e.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                if (locked && voice != null) {
-                    // Tap while locked: stop listening, keep the text for editing
-                    setInputHint(R.string.voice_finishing);
-                    voice.stop();
-                    return false;
-                }
-                holding = false;
-                holdCancel = false;
-                holdLock = false;
-                holdX = e.getRawX();
-                holdY = e.getRawY();
-                if (input.getText().length() == 0 && voice == null) main.postDelayed(holdStart, 350);
-                return false;
-            case MotionEvent.ACTION_MOVE:
-                if (!holding) {
-                    if (Math.hypot(e.getRawX() - holdX, e.getRawY() - holdY) > dp(10)) main.removeCallbacks(holdStart);
-                    return false;
-                }
-                boolean c = holdY - e.getRawY() > dp(60);
-                boolean l = !c && e.getRawX() - holdX > dp(60);
-                if (c != holdCancel || l != holdLock) {
-                    holdCancel = c;
-                    holdLock = l;
-                    styleHold();
-                }
-                return true;
-            case MotionEvent.ACTION_UP:
-            case MotionEvent.ACTION_CANCEL:
-                main.removeCallbacks(holdStart);
-                if (!holding) return false;
-                holding = false;
-                boolean up = e.getActionMasked() == MotionEvent.ACTION_UP;
-                if (up && holdLock && voice != null) {
-                    locked = true;
-                    styleHold();
-                } else {
-                    endHold(up && !holdCancel);
-                }
-                return true;
-            default:
-                return holding;
-        }
-    }
-
-    private void startHold() {
-        if (!VoiceInput.Config.load(this).usable()) {
-            showVoiceSetup();
-            return;
-        }
-        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, REQ_MIC_HOLD);
-            return;
-        }
-        holding = true;
-        // Take the gesture from the text box, so no selection menu or keyboard comes up
-        input.cancelLongPress();
-        long now = android.os.SystemClock.uptimeMillis();
-        MotionEvent cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0, 0, 0);
-        input.onTouchEvent(cancel);
-        cancel.recycle();
-        input.setCursorVisible(false); // no cursor or its drag handle while talking
-        input.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-        startVoice();
-        styleHold();
-    }
-
-    private void styleHold() {
-        styleBubble();
-        if (voice == null) return;
-        int hint = locked ? (minimal ? R.string.hold_locked_bubble : R.string.hold_locked) : holdCancel ? R.string.hold_cancel
-            : holdLock ? R.string.hold_lock : R.string.hold_send;
-        if (holdLock && !locked) input.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-        setInputHint(hint);
-        input.setBackground(Ui.outline(t.key, holdCancel ? t.red : t.accent, dp(2), dp(22)));
-    }
-
-    private void endHold(boolean send) {
-        if (voice == null) {
-            resetInputLook();
-            return;
-        }
-        if (send) {
-            sendWhenDone = true;
-            setInputHint(R.string.voice_finishing);
-            voice.stop();
-        } else {
-            voice.cancel();
-            endVoice();
-            input.setText("");
-        }
-    }
-
-    private void resetInputLook() {
-        input.setCursorVisible(true);
-        input.setBackground(t.dark ? Ui.round(t.key, dp(22)) : Ui.outline(t.key, t.line, dp(1), dp(22)));
-    }
-
-    private void startVoice() {
-        voiceBase = input.getText().toString();
-        setInputHint(R.string.voice_listening);
-        voice = new VoiceInput(this, new VoiceInput.Listener() {
-            @Override
-            public void onText(String text) {
-                showTranscript(text);
-            }
-
-            @Override
-            public void onLevel(float level) {
-                float s = 1f + level * 0.18f;
-                View pulse = minimal ? bubble : sendBtn;
-                if (pulse != null) pulse.animate().scaleX(s).scaleY(s).setDuration(90).start();
-            }
-
-            @Override
-            public void onDone(String text) {
-                showTranscript(text);
-                boolean send = sendWhenDone, review = reviewWhenDone;
-                endVoice();
-                if (review) enterReview();
-                else if (send && !input.getText().toString().trim().isEmpty()) sendInput();
-            }
-
-            @Override
-            public void onError(String message) {
-                boolean review = reviewWhenDone;
-                endVoice();
-                if (review) enterReview();
-                Toast.makeText(TermActivity.this, getString(R.string.voice_failed, message), Toast.LENGTH_LONG).show();
-            }
-        });
-        voice.start();
-        refreshToggles();
-    }
-
-    private void showTranscript(String text) {
-        String s = voiceBase + text;
-        input.setText(s);
-        input.setSelection(s.length());
-    }
-
-    /** Stops dictation; what was recognised so far stays in the box. */
-    private void cancelVoice() {
-        if (voice == null) return;
-        voice.cancel();
-        endVoice();
-    }
-
-    private void endVoice() {
-        voice = null;
-        sendWhenDone = false;
-        reviewWhenDone = false;
-        locked = false;
-        holdLock = false;
-        if (sendBtn != null) {
-            sendBtn.animate().cancel();
-            sendBtn.setScaleX(1f);
-            sendBtn.setScaleY(1f);
-        }
-        resetInputLook();
-        setInputHint(R.string.input_hint);
-        if (bubble != null) {
-            bubble.animate().cancel();
-            bubble.setScaleX(1f);
-            bubble.setScaleY(1f);
-        }
-        refreshToggles();
-    }
-
-    private static final String[] ROUTES = {"auto", "lan", "wan", Rtc.JUMP};
-    private static final int[] ROUTE_LABELS = {R.string.route_auto, R.string.route_lan, R.string.route_wan, R.string.route_jump};
-    private static final int[] ROUTE_HINTS = {R.string.route_auto_hint, R.string.route_lan_hint, R.string.route_wan_hint, R.string.route_jump_hint};
-
-    /** Which path a direct connection takes: first that works, company/home network, or the internet. */
+    /** How this connection runs, tapped from the chip at the input box's right end. */
     private void showRoute() {
         LinearLayout box = Ui.column(this);
         TextView title = Ui.text(this, getString(R.string.route_title), 20, t.text, Ui.SEMIBOLD);
         title.setPadding(dp(4), 0, 0, dp(6));
         box.addView(title);
         TextView now = Ui.text(this, routeDetail(), 13.5f, t.sub, Ui.REGULAR);
-        now.setPadding(dp(4), 0, 0, dp(10));
+        now.setLineSpacing(dp(3), 1f);
+        now.setPadding(dp(4), 0, 0, dp(6));
         box.addView(now);
-        Dialog d = Ui.bottomSheet(this, t, box);
-        String cur = Rtc.route(this);
-        for (int i = 0; i < ROUTES.length; i++) {
-            String key = ROUTES[i];
-            boolean on = key.equals(cur);
-            LinearLayout item = Ui.column(this);
-            item.setPadding(dp(16), dp(10), dp(16), dp(10));
-            item.setBackground(Ui.pressable(t, null, dp(12)));
-            item.addView(Ui.text(this, (on ? "✓  " : "") + getString(ROUTE_LABELS[i]), 16, on ? t.accent : t.text, Ui.MEDIUM));
-            TextView hint = Ui.text(this, getString(ROUTE_HINTS[i]), 12.5f, t.faint, Ui.REGULAR);
-            hint.setPadding(0, dp(3), 0, 0);
-            item.addView(hint);
-            item.setOnClickListener(v -> {
-                d.dismiss();
-                if (service == null) return;
-                if (on) {
-                    // On relay, the ticked route again means: try a direct path once more
-                    if (relayNow()) service.reconnectWithNewSettings();
-                    return;
-                }
-                Diag.i("TermActivity", "route set to " + key);
-                service.switchRoute(key);
-                refreshRoute();
-            });
-            box.addView(item, new LinearLayout.LayoutParams(-1, -2));
-        }
-        d.show();
-    }
-
-    private boolean relayNow() {
-        Rtc.Proxy p = service == null ? null : service.directProxy();
-        return p != null && "relay".equals(p.route);
+        Ui.bottomSheet(this, t, box).show();
     }
 
     /**
@@ -1189,350 +983,13 @@ public class TermActivity extends Activity implements TerminalViewClient, Termin
         }
     }
 
-    private void showVoiceSetup() {
-        LinearLayout box = Ui.column(this);
-        TextView title = Ui.text(this, getString(R.string.voice_setup_title), 20, t.text, Ui.SEMIBOLD);
-        title.setPadding(0, 0, 0, dp(10));
-        box.addView(title);
-        TextView body = Ui.text(this, getString(R.string.voice_setup_body), 14, t.sub, Ui.REGULAR);
-        body.setLineSpacing(dp(4), 1f);
-        box.addView(body);
-        Dialog d = Ui.bottomSheet(this, t, box);
-        TextView go = Ui.primaryButton(this, t, getString(R.string.voice_open_settings), v -> {
-            d.dismiss();
-            openSettings();
-        });
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(50));
-        lp.topMargin = dp(18);
-        box.addView(go, lp);
-        d.show();
-    }
-
     @Override
     public void onRequestPermissionsResult(int req, String[] perms, int[] results) {
         super.onRequestPermissionsResult(req, perms, results);
-        if (req == REQ_WEB_MIC) {
-            Runnable r = webMicGranted;
-            webMicGranted = null;
-            if (r != null && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) r.run();
-            return;
-        }
-        if (req != REQ_MIC_HOLD) return;
-        // Granted: hold the box again to talk
-        if (results.length == 0 || results[0] != PackageManager.PERMISSION_GRANTED) {
-            Toast.makeText(this, R.string.voice_no_permission, Toast.LENGTH_LONG).show();
-        }
-    }
-
-    private void setInputHint(int res) {
-        input.setHint(res);
-        styleBubble();
-    }
-
-    // ---- minimal mode: no bars, the whole screen is terminal; a mic bubble that can sit anywhere.
-    // Hold it to talk (same gestures as the input box), press and move to drag it, tap it for a menu. ----
-
-    private boolean minimal, bubbleDrag;
-    private FrameLayout bubble;
-    private TextView bubblePreview;
-    /** The card beside the bubble: live words while talking, then the result with cancel / edit / send. */
-    private LinearLayout bubbleCard, bubbleActions;
-    /** Dictation stopped from the bubble: the words wait on the card until sent, edited or dropped. */
-    private boolean reviewing, reviewWhenDone;
-    private float bubbleX0, bubbleY0;
-
-    private void buildBubble() {
-        bubble = new FrameLayout(this);
-        bubble.addView(Ui.icon(this, R.drawable.ic_mic, t.text, 24), new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
-        bubble.setContentDescription(getString(R.string.a11y_bubble));
-        bubble.setElevation(dp(6));
-        bubble.setOnTouchListener(this::onBubbleTouch);
-        termBox.addView(bubble, new FrameLayout.LayoutParams(dp(56), dp(56)));
-        bubbleCard = Ui.column(this);
-        bubbleCard.setBackground(Ui.outline(t.sheet, t.accent, dp(1), dp(14)));
-        bubbleCard.setPadding(dp(14), dp(10), dp(14), dp(10));
-        bubbleCard.setElevation(dp(6));
-        bubbleCard.setVisibility(View.GONE);
-        bubbleCard.setOnClickListener(v -> cancelBubbleVoice());
-        bubblePreview = Ui.text(this, "", 14, t.text, Ui.REGULAR);
-        bubblePreview.setLineSpacing(dp(3), 1f);
-        bubblePreview.setMaxLines(12);
-        bubblePreview.setEllipsize(android.text.TextUtils.TruncateAt.START);
-        bubbleCard.addView(bubblePreview);
-        bubbleActions = Ui.row(this);
-        bubbleActions.setPadding(0, dp(10), 0, 0);
-        TextView cancel = smallButton(getString(R.string.bubble_cancel), this::cancelReview);
-        TextView edit = smallButton(getString(R.string.bubble_edit), this::editReview);
-        TextView send = smallButton(getString(R.string.bubble_send), this::sendReview);
-        send.setTextColor(t.onAccent);
-        send.setBackground(Ui.pressable(t, Ui.round(t.accent, dp(9)), dp(9)));
-        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(dp(72), dp(36));
-        alp.rightMargin = dp(8);
-        bubbleActions.addView(cancel, alp);
-        bubbleActions.addView(edit, new LinearLayout.LayoutParams(alp));
-        bubbleActions.addView(send, new LinearLayout.LayoutParams(dp(72), dp(36)));
-        bubbleCard.addView(bubbleActions);
-        termBox.addView(bubbleCard, new FrameLayout.LayoutParams(-2, -2));
-        // Keep its spot (as a share of the free space) through rotation and the keyboard opening
-        termBox.addOnLayoutChangeListener((v, l, tp, r, b, ol, ot, or, ob) -> {
-            if (r - l != or - ol || b - tp != ob - ot) placeBubble();
-        });
-        styleBubble();
-    }
-
-    private void toggleMinimal() {
-        minimal = !minimal;
-        reviewing = false;
-        Prefs.put(this, "minimal", minimal);
-        setMore(false);
-        if (minimal) {
-            cancelVoice();
-            getSystemService(InputMethodManager.class).hideSoftInputFromWindow(input.getWindowToken(), 0);
-        }
-        applyMinimal();
-    }
-
-    private void applyMinimal() {
-        keyArea.setVisibility(minimal ? View.GONE : View.VISIBLE);
-        bubble.setVisibility(minimal ? View.VISIBLE : View.GONE);
-        getWindow().setNavigationBarColor(minimal ? t.terminalBg() : t.keyBar);
-        styleBubble();
-        wakeBubble();
-        termBox.post(this::placeBubble);
-    }
-
-    // Left alone, the bubble fades so the text under it shows; a touch brings it back and still counts.
-    private static final long BUBBLE_IDLE_MS = 3000;
-    private static final float BUBBLE_IDLE_ALPHA = 0.55f;
-    private android.animation.ObjectAnimator bubbleFade;
-    private boolean bubbleWasOn;
-    private final Runnable bubbleIdle = () -> {
-        if (bubble == null || !minimal || voice != null || reviewing || bubbleDrag) return;
-        if (bubbleFade != null) bubbleFade.cancel();
-        bubbleFade = android.animation.ObjectAnimator.ofFloat(bubble, View.ALPHA, bubble.getAlpha(), BUBBLE_IDLE_ALPHA);
-        bubbleFade.setDuration(800);
-        bubbleFade.start();
-    };
-
-    /** Full strength now; fades again after a while unless dictation is on. */
-    private void wakeBubble() {
-        if (bubble == null) return;
-        main.removeCallbacks(bubbleIdle);
-        if (bubbleFade != null) bubbleFade.cancel();
-        bubble.setAlpha(1f);
-        if (minimal && voice == null && !reviewing) main.postDelayed(bubbleIdle, BUBBLE_IDLE_MS);
-    }
-
-    private void placeBubble() {
-        if (bubble == null) return;
-        int w = termBox.getWidth(), h = termBox.getHeight(), s = dp(56), m = dp(10);
-        if (w == 0 || h == 0) return;
-        float fx = Prefs.raw(this).getFloat("bubble_x", 0.92f), fy = Prefs.raw(this).getFloat("bubble_y", 0.86f);
-        bubble.setX(m + fx * Math.max(0, w - s - 2 * m));
-        bubble.setY(m + fy * Math.max(0, h - s - 2 * m));
-        placePreview();
-    }
-
-    private void moveBubble(float x, float y) {
-        int w = termBox.getWidth(), h = termBox.getHeight(), s = dp(56), m = dp(10);
-        bubble.setX(Math.max(m, Math.min(x, w - s - m)));
-        bubble.setY(Math.max(m, Math.min(y, h - s - m)));
-        placePreview();
-    }
-
-    private void saveBubble() {
-        int w = termBox.getWidth(), h = termBox.getHeight(), s = dp(56), m = dp(10);
-        float fx = w - s - 2 * m > 0 ? (bubble.getX() - m) / (w - s - 2 * m) : 0.92f;
-        float fy = h - s - 2 * m > 0 ? (bubble.getY() - m) / (h - s - 2 * m) : 0.86f;
-        Prefs.raw(this).edit().putFloat("bubble_x", Math.max(0, Math.min(1, fx)))
-            .putFloat("bubble_y", Math.max(0, Math.min(1, fy))).apply();
-    }
-
-    /** The bubble's look follows dictation; while talking, a card next to it shows the hint and the words. */
-    private void styleBubble() {
-        if (bubble == null || input == null) return;
-        boolean on = voice != null;
-        if ((on || reviewing) != bubbleWasOn) {
-            bubbleWasOn = on || reviewing;
-            wakeBubble();
-        }
-        int fill = holdCancel && holding ? t.red : on ? t.accent : (t.key & 0x00ffffff) | 0xe6000000;
-        // A light ring, so the bubble stays findable on a black screen even when faded
-        bubble.setBackground(on ? Ui.round(fill, dp(28)) : Ui.outline(fill, t.sub, dp(2), dp(28)));
-        View icon = bubble.getChildAt(0);
-        if (icon instanceof android.widget.ImageView) {
-            ((android.widget.ImageView) icon).setImageTintList(android.content.res.ColorStateList.valueOf(on ? t.onAccent : t.text));
-        }
-        if (!minimal || !(on || reviewing)) {
-            bubbleCard.setVisibility(View.GONE);
-            return;
-        }
-        bubbleActions.setVisibility(reviewing ? View.VISIBLE : View.GONE);
-        bubbleCard.setClickable(!reviewing);
-        String hint = reviewing ? getString(R.string.bubble_review)
-            : input.getHint() == null ? "" : input.getHint().toString();
-        String text = input.getText().toString();
-        // While talking the latest words matter most: keep the tail of a long transcript
-        if (!reviewing && text.length() > 140) text = "…" + text.substring(text.length() - 140);
-        android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder(hint);
-        sb.setSpan(new android.text.style.ForegroundColorSpan(holdCancel && holding ? t.red : t.faint), 0, hint.length(), 0);
-        sb.setSpan(new android.text.style.RelativeSizeSpan(0.85f), 0, hint.length(), 0);
-        if (!text.isEmpty()) sb.append("\n").append(text);
-        bubblePreview.setText(sb);
-        bubbleCard.setVisibility(View.VISIBLE);
-        placePreview();
-    }
-
-    private void placePreview() {
-        if (bubbleCard == null || bubbleCard.getVisibility() != View.VISIBLE) return;
-        int w = termBox.getWidth(), gap = dp(10), m = dp(12);
-        if (w == 0) return;
-        bubbleCard.measure(View.MeasureSpec.makeMeasureSpec(Math.min(w - 2 * m, dp(420)), View.MeasureSpec.AT_MOST),
-            View.MeasureSpec.UNSPECIFIED);
-        int pw = bubbleCard.getMeasuredWidth(), ph = bubbleCard.getMeasuredHeight();
-        float cx = bubble.getX() + dp(28);
-        bubbleCard.setX(Math.max(m, Math.min(cx - pw / 2f, w - m - pw)));
-        // Above the bubble when there is room, else below it
-        float above = bubble.getY() - gap - ph;
-        bubbleCard.setY(above >= m ? above : bubble.getY() + dp(56) + gap);
-    }
-
-    private boolean bubbleLongDone;
-    private final Runnable bubbleLongPress = () -> {
-        bubbleLongDone = true;
-        bubble.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-        showBubbleMenu();
-    };
-
-    // Tap to start talking, tap again to send; the card beside it cancels. Long press: the menu. Press and move: drag.
-    private boolean onBubbleTouch(View v, MotionEvent e) {
-        switch (e.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                wakeBubble();
-                bubbleDrag = false;
-                bubbleLongDone = false;
-                holdX = e.getRawX();
-                holdY = e.getRawY();
-                bubbleX0 = bubble.getX();
-                bubbleY0 = bubble.getY();
-                if (voice == null) main.postDelayed(bubbleLongPress, 450);
-                return true;
-            case MotionEvent.ACTION_MOVE: {
-                float dx = e.getRawX() - holdX, dy = e.getRawY() - holdY;
-                if (bubbleLongDone) return true;
-                if (!bubbleDrag && Math.hypot(dx, dy) > dp(8)) {
-                    bubbleDrag = true;
-                    main.removeCallbacks(bubbleLongPress);
-                }
-                if (bubbleDrag) moveBubble(bubbleX0 + dx, bubbleY0 + dy);
-                return true;
-            }
-            case MotionEvent.ACTION_UP:
-            case MotionEvent.ACTION_CANCEL: {
-                main.removeCallbacks(bubbleLongPress);
-                wakeBubble();
-                if (bubbleDrag) {
-                    bubbleDrag = false;
-                    saveBubble();
-                    return true;
-                }
-                if (bubbleLongDone || e.getActionMasked() != MotionEvent.ACTION_UP) return true;
-                bubble.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-                if (voice == null) {
-                    if (reviewing) sendReview();
-                    else startBubbleVoice();
-                } else if (locked) {
-                    // Stop, and let the words wait on the card: a wrong word is caught before it goes out
-                    reviewWhenDone = true;
-                    setInputHint(R.string.voice_finishing);
-                    voice.stop();
-                    styleBubble();
-                }
-                return true;
-            }
-            default:
-                return true;
-        }
-    }
-
-    private void startBubbleVoice() {
-        if (!VoiceInput.Config.load(this).usable()) {
-            showVoiceSetup();
-            return;
-        }
-        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, REQ_MIC_HOLD);
-            return;
-        }
-        input.setText(""); // the box is hidden here: send only what is said now
-        holding = false;
-        holdCancel = false;
-        startVoice();
-        locked = true;
-        styleHold();
-    }
-
-    private void enterReview() {
-        reviewing = minimal && !input.getText().toString().trim().isEmpty();
-        if (!reviewing) input.setText("");
-        styleBubble();
-    }
-
-    private void sendReview() {
-        String text = input.getText().toString();
-        reviewing = false;
-        input.setText("");
-        if (!text.trim().isEmpty()) sendText(text, true);
-        styleBubble();
-    }
-
-    private void cancelReview() {
-        reviewing = false;
-        input.setText("");
-        styleBubble();
-    }
-
-    /** Fix a misheard word with the keyboard, then send; closing the sheet keeps the words on the card. */
-    private void editReview() {
-        LinearLayout box = Ui.column(this);
-        TextView title = Ui.text(this, getString(R.string.bubble_edit_title), 20, t.text, Ui.SEMIBOLD);
-        title.setPadding(0, 0, 0, dp(12));
-        box.addView(title);
-        android.widget.EditText field = NewSessionSheet.field(this, t, input.getText().toString(), "");
-        field.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-        field.setMinLines(2);
-        field.setMaxLines(8);
-        field.setGravity(Gravity.TOP | Gravity.START);
-        field.setPadding(dp(14), dp(12), dp(14), dp(12));
-        box.addView(field, new LinearLayout.LayoutParams(-1, -2));
-        Dialog d = Ui.bottomSheet(this, t, box);
-        boolean[] sent = {false};
-        TextView send = Ui.primaryButton(this, t, getString(R.string.bubble_send), v -> {
-            sent[0] = true;
-            input.setText(field.getText().toString());
-            d.dismiss();
-            sendReview();
-        });
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(52));
-        lp.topMargin = dp(16);
-        box.addView(send, lp);
-        d.setOnDismissListener(x -> {
-            if (sent[0]) return;
-            input.setText(field.getText().toString());
-            enterReview();
-        });
-        d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
-            | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        d.show();
-        field.requestFocus();
-        field.setSelection(field.getText().length());
-    }
-
-    private void cancelBubbleVoice() {
-        if (voice == null) return;
-        voice.cancel();
-        endVoice();
-        input.setText("");
+        if (req != REQ_WEB_MIC) return;
+        Runnable r = webMicGranted;
+        webMicGranted = null;
+        if (r != null && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) r.run();
     }
 
     // ---- file preview: tap a path in the terminal; the changes of the projects being worked on ----
@@ -1565,21 +1022,6 @@ public class TermActivity extends Activity implements TerminalViewClient, Termin
             }
         });
         return files;
-    }
-
-    private Chat chat;
-
-    @Override
-    public void openChat() {
-        if (service == null || service.state() != TermService.State.CONNECTED) {
-            Toast.makeText(this, R.string.err_not_connected, Toast.LENGTH_SHORT).show();
-            return;
-        }
-        if (chat == null) chat = new Chat(this, t, new Chat.Host() {
-            @Override public TermService service() { return service; }
-            @Override public void openFile(String path) { files().openFile(path); }
-        });
-        chat.show();
     }
 
     private HerdrWeb herdrWeb, codeWeb;
@@ -1670,55 +1112,6 @@ public class TermActivity extends Activity implements TerminalViewClient, Termin
         }
         if (h == null) return;
         files().openTapped(h);
-    }
-
-    /** The bubble's menu: keyboard, image, sessions, a few keys, and the way back to the bars. */
-    private void showBubbleMenu() {
-        if (service == null) return;
-        LinearLayout box = Ui.column(this);
-        Dialog[] d = new Dialog[1];
-        LinearLayout tiles = Ui.row(this);
-        tiles.addView(actionTile(R.drawable.ic_image, R.string.k_image, () -> {
-            d[0].dismiss();
-            showImageSource();
-        }), tileLp());
-        tiles.addView(actionTile(R.drawable.ic_folder, R.string.k_files, () -> {
-            d[0].dismiss();
-            showFiles();
-        }), tileLp());
-        tiles.addView(actionTile(R.drawable.ic_changes, R.string.k_changes, () -> {
-            d[0].dismiss();
-            showChanges();
-        }), tileLp());
-        tiles.addView(actionTile(R.drawable.ic_minimal, R.string.k_exit_minimal, () -> {
-            d[0].dismiss();
-            toggleMinimal();
-        }), tileLp());
-        box.addView(tiles);
-        QuickCommands q = new QuickCommands(this, t, this::sendText, () -> d[0].dismiss());
-        LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(-1, -2);
-        qlp.topMargin = dp(10);
-        box.addView(q.view(), qlp);
-        // Keys stay in the sheet, so several can be pressed in a row
-        String[][] keys = {{"Esc", "ESC"}, {"Tab", "TAB"}, {"⇧Tab", "⇧TAB"}, {"Enter", "⏎"},
-            {"↑", "↑"}, {"↓", "↓"}, {"^C", "^C"}, {getString(R.string.k_refresh), "REDRAW"}};
-        LinearLayout row = Ui.row(this);
-        row.setPadding(0, dp(10), 0, 0);
-        for (String[] k : keys) {
-            TextView b = smallButton(k[0], () -> pressKey(k[1]));
-            b.setTypeface(Ui.mono(this));
-            b.setOnClickListener(v -> {
-                v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-                pressKey(k[1]);
-            });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(42), 1f);
-            lp.setMargins(dp(2.5f), 0, dp(2.5f), 0);
-            row.addView(b, lp);
-        }
-        box.addView(row);
-        d[0] = Ui.bottomSheet(this, t, box);
-        d[0].getWindow().setDimAmount(0.15f); // the terminal stays readable while pressing keys
-        d[0].show();
     }
 
     // ---- images: copied to the machine, the path typed into the session ----

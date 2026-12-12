@@ -146,6 +146,7 @@ public class TermService extends Service {
             NotificationManager.IMPORTANCE_HIGH));
         startInForeground();
         watchNetwork();
+        beacon = new Beacon(this);
     }
 
     @Override
@@ -162,6 +163,7 @@ public class TermService extends Service {
         this.screen = s;
         clientProxy.target = client;
         main.removeCallbacks(idleDisconnect);
+        updateBeacon();
         s.onState(state, message);
     }
 
@@ -175,6 +177,7 @@ public class TermService extends Service {
         main.removeCallbacks(idleDisconnect);
         // With notifications on, stay connected in the background so events keep arriving
         if (!Prefs.load(this).anyNotifications()) main.postDelayed(idleDisconnect, IDLE_DISCONNECT_MS);
+        updateBeacon();
     }
 
     boolean foreground() { return screen != null; }
@@ -349,20 +352,6 @@ public class TermService extends Service {
         return l == null ? null : l.proxy();
     }
 
-    private String routeLabel(String r) {
-        return getString("lan".equals(r) ? R.string.route_lan : "wan".equals(r) ? R.string.route_wan
-            : Rtc.JUMP.equals(r) ? R.string.route_jump : R.string.route_auto);
-    }
-
-    /** Moves the connection to another route; without a resumable connection, reconnects with it. */
-    void switchRoute(String route) {
-        Prefs.put(this, "route", route);
-        SshLink l = link;
-        Rtc.Proxy px = l == null ? null : l.proxy();
-        if (state == State.CONNECTED && px != null && px.switchRoute(route)) return;
-        reconnectWithNewSettings();
-    }
-
     void reconnectWithNewSettings() {
         String id = Prefs.currentId(this);
         if (!id.equals(machineId)) {
@@ -401,8 +390,6 @@ public class TermService extends Service {
             px.onResuming = r -> main.post(() -> {
                 if (l == link && screen != null) screen.onProbe(r);
             });
-            px.onRouteKept = (tried, kept) -> main.post(() -> android.widget.Toast.makeText(this,
-                getString(R.string.route_kept, routeLabel(tried), routeLabel(kept)), android.widget.Toast.LENGTH_LONG).show());
         }
         if (python) startEvents(l);
         // Copy the connection log to the machine a moment later, once the session is attached
@@ -505,6 +492,7 @@ public class TermService extends Service {
         message = msg;
         if (screen != null) screen.onState(s, msg);
         updateNotification();
+        updateBeacon();
     }
 
     // ---- sessions ----
@@ -517,6 +505,20 @@ public class TermService extends Service {
     String currentSession() { return current; }
 
     Event attentionFor(String session) { return attention.get(session); }
+
+    /** Moor sessions waiting for the user, the longest waiting first. */
+    java.util.List<Event> waitingSessions() {
+        java.util.List<Event> out = new java.util.ArrayList<>(attention.values());
+        java.util.Collections.sort(out, (a, b) -> Long.compare(a.ts, b.ts));
+        return out;
+    }
+
+    private Beacon beacon;
+
+    /** The beacon setting or its permission may have changed. */
+    void updateBeacon() {
+        if (beacon != null) beacon.update();
+    }
 
     void openSession(String name) {
         final SshLink l = link;
@@ -691,7 +693,6 @@ public class TermService extends Service {
         });
     }
 
-    /** Chat: a phone-side port tunnelled to the machine's Paseo daemon, and its credential: {port, token, home}. */
     /** herdr web ui on the machine, reached through this connection: the local port to load. */
     void herdrWeb(Result<Integer> cb) {
         localWeb(Sessions.herdrWebCommand(), cb);
@@ -720,28 +721,6 @@ public class TermService extends Service {
                 err = e.getMessage();
             }
             final Integer o = out;
-            final String m = err;
-            main.post(() -> cb.done(o, m));
-        });
-    }
-
-    void paseo(Result<String[]> cb) {
-        final SshLink l = link;
-        if (l == null || !pythonOk || l.pathDown()) {
-            cb.done(null, l == null || l.pathDown() ? message : getString(R.string.err_no_python));
-            return;
-        }
-        fileIo.execute(() -> {
-            String[] out = null;
-            String err = null;
-            try {
-                org.json.JSONObject o = new org.json.JSONObject(l.exec(Sessions.paseoCommand(), null, 10_000));
-                if (o.has("error")) err = o.getString("error");
-                else out = new String[]{String.valueOf(l.forwardLocal(o.getInt("port"))), o.getString("token"), o.optString("home")};
-            } catch (Exception e) {
-                err = e.getMessage();
-            }
-            final String[] o = out;
             final String m = err;
             main.post(() -> cb.done(o, m));
         });
@@ -840,6 +819,7 @@ public class TermService extends Service {
             else if (e.kind.equals("done")) attention.remove(e.session);
         }
         if (screen != null) screen.onSessionsChanged();
+        if (beacon != null) beacon.onEvent(e);
         Prefs p = Prefs.load(this);
         boolean wanted = (e.kind.equals("attention") && p.notifyAttention) || (e.kind.equals("done") && p.notifyDone)
             || (e.kind.equals("bell") && p.notifyBell);
@@ -1023,6 +1003,7 @@ public class TermService extends Service {
         if (netCallback != null) {
             try { getSystemService(ConnectivityManager.class).unregisterNetworkCallback(netCallback); } catch (Exception ignored) { }
         }
+        if (beacon != null) beacon.destroy();
         if (link != null) { SshLink l = link; link = null; io.execute(l::close); }
         term.finish();
         io.shutdown();

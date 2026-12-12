@@ -87,10 +87,6 @@ final class Sessions {
         return PY + " codeweb";
     }
 
-    static String paseoCommand() {
-        return PY + " paseo";
-    }
-
     static String listCommand() {
         return PY + " ls";
     }
