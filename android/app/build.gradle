@@ -10,8 +10,8 @@ android {
         applicationId "io.github.liangjiahui01.moor"
         minSdk 26
         targetSdk 34
-        versionCode 57
-        versionName "0.11.0"
+        versionCode 58
+        versionName "0.11.1"
 
         // Optional prefill for the settings screen, from defaults.properties (not in git):
         //   host=my-box.example.com
@@ -38,6 +38,10 @@ android {
                 keyAlias kp.getProperty("keyAlias")
                 keyPassword kp.getProperty("keyPassword")
             }
+            // v1 (JAR) as well as v2/v3: some vendor installers (seen on ColorOS) refuse a v2-only APK
+            enableV1Signing true
+            enableV2Signing true
+            enableV3Signing true
         }
     }
 

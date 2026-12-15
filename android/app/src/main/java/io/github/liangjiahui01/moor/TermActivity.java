@@ -567,12 +567,12 @@ public class TermActivity extends Activity implements TerminalViewClient, Termin
         input.setTypeface(Ui.mono(this));
         input.setPadding(dp(16), dp(10), dp(16), dp(10));
         input.setBackground(t.dark ? Ui.round(t.key, dp(22)) : Ui.outline(t.key, t.line, dp(1), dp(22)));
-        // Wraps and grows up to six lines as text grows, then scrolls inside, so a long line can be read and
-        // fixed before it goes. The keyboard's action key is Send; its own newline key (if it has one) adds a
+        // Wraps and grows to two lines at most, then scrolls inside: more would shrink the terminal above
+        // and make its text jump while typing. The keyboard's action key is Send; its own newline key (if it has one) adds a
         // line, and the text goes out as one paste.
         input.setSingleLine(false);
         input.setHorizontallyScrolling(false);
-        input.setMaxLines(6);
+        input.setMaxLines(2);
         input.setRawInputType(InputType.TYPE_CLASS_TEXT);
         input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND
             | android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN);
